@@ -89,6 +89,20 @@ const REPEATS: {
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
+// Uses the phone's local clock (not UTC) and rounds forward to the next 5 minutes.
+const getDeviceLocalTime = (date = new Date()) => {
+  const next = new Date(date);
+  next.setSeconds(0, 0);
+  const remainder = next.getMinutes() % 5;
+  if (remainder !== 0) next.setMinutes(next.getMinutes() + (5 - remainder));
+  return `${pad(next.getHours())}:${pad(next.getMinutes())}`;
+};
+
+const addOneHour = (value: string) => {
+  const [hour, minute] = value.split(':').map(Number);
+  return `${pad((hour + 1) % 24)}:${pad(minute || 0)}`;
+};
+
 const dateKey = (date: Date) =>
   `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 
@@ -175,8 +189,8 @@ export default function Schedule({ navigation }: Props) {
 
   // Keep clock values as plain HH:mm strings. This avoids timezone offsets
   // changing a selected time (for example 10:00 AM becoming 10:30 AM).
-  const [startTime, setStartTime] = useState('10:00');
-  const [endTime, setEndTime] = useState('11:00');
+  const [startTime, setStartTime] = useState(() => getDeviceLocalTime());
+  const [endTime, setEndTime] = useState<string | null>(null);
   const [timeModalVisible, setTimeModalVisible] = useState(false);
   const [timePickerTarget, setTimePickerTarget] = useState<'start' | 'end'>('start');
   const [timeHour, setTimeHour] = useState('10');
@@ -298,8 +312,9 @@ export default function Schedule({ navigation }: Props) {
 
     setEventDate(parseDate(selectedDate));
 
-    setStartTime('10:00');
-    setEndTime('10:01');
+    // Always prefill from the phone's current local clock.
+    setStartTime(getDeviceLocalTime());
+    setEndTime(null);
 
     setEndDate(null);
 
@@ -321,8 +336,8 @@ export default function Schedule({ navigation }: Props) {
 
     setEventDate(parseDate(item.event_date));
 
-    setStartTime(item.start_time || '10:00');
-    setEndTime(item.end_time || '10:01');
+    setStartTime(item.start_time || getDeviceLocalTime());
+    setEndTime(item.end_time || null);
 
     setEndDate(
       item.end_date ? parseDate(item.end_date) : null,
@@ -338,7 +353,9 @@ export default function Schedule({ navigation }: Props) {
   };
 
   const openTimePicker = (target: 'start' | 'end') => {
-    const current = target === 'start' ? startTime : endTime;
+    const current = target === 'start'
+      ? startTime
+      : endTime || addOneHour(startTime);
     const parts = timePickerParts(current);
     setTimePickerTarget(target);
     setTimeHour(parts.hour);
@@ -369,15 +386,10 @@ export default function Schedule({ navigation }: Props) {
     }
 
     const [startHour, startMinute] = startTime.split(':').map(Number);
-    const [endHour, endMinute] = endTime.split(':').map(Number);
 
-    // Construct local date/time explicitly; the stored HH:mm values are not
-    // converted through UTC or the device timezone.
+    // Date + HH:mm are interpreted in the device's current local timezone.
     const start = new Date(eventDate);
     start.setHours(startHour, startMinute, 0, 0);
-
-    const end = new Date(eventDate);
-    end.setHours(endHour, endMinute, 0, 0);
 
     if (start.getTime() <= Date.now()) {
       Alert.alert(
@@ -387,16 +399,19 @@ export default function Schedule({ navigation }: Props) {
       return;
     }
 
-    // A one-minute event is valid. The end must be at least
-    // one minute after the start time.
-    const durationMs = end.getTime() - start.getTime();
+    // End time is optional. If supplied, it must be after the start time.
+    if (endTime) {
+      const [endHour, endMinute] = endTime.split(':').map(Number);
+      const end = new Date(eventDate);
+      end.setHours(endHour, endMinute, 0, 0);
 
-    if (durationMs < 60_000) {
-      Alert.alert(
-        'Invalid event duration',
-        'The end time must be at least one minute after the start time.',
-      );
-      return;
+      if (end.getTime() <= start.getTime()) {
+        Alert.alert(
+          'Invalid end time',
+          'End time must be later than the start time. Leave it empty if you do not need one.',
+        );
+        return;
+      }
     }
 
     if (
@@ -419,7 +434,7 @@ export default function Schedule({ navigation }: Props) {
 
       endDate: endDate ? dateKey(endDate) : null,
 
-      endTime,
+      endTime: endTime || null,
 
       category,
       priority,
@@ -748,7 +763,7 @@ export default function Schedule({ navigation }: Props) {
                   const inMonth =
                     date.getMonth() === visibleMonth.getMonth();
 
-                  const hasEvents = schedules.some(item =>
+                  const dayEvents = schedules.filter(item =>
                     occursOnDate(item, key),
                   );
 
@@ -780,14 +795,17 @@ export default function Schedule({ navigation }: Props) {
                         </Text>
                       </View>
 
-                      <View
-                        style={[
-                          styles.eventDot,
-                          hasEvents && {
-                            backgroundColor: colors.primaryLight,
-                          },
-                        ]}
-                      />
+                      <View style={styles.eventDotsRow}>
+                        {dayEvents.slice(0, 3).map((event, dotIndex) => (
+                          <View
+                            key={`${event.id}-${dotIndex}`}
+                            style={[
+                              styles.eventDot,
+                              { backgroundColor: categoryColor(event.category) },
+                            ]}
+                          />
+                        ))}
+                      </View>
                     </Pressable>
                   );
                 })}
@@ -1068,8 +1086,7 @@ export default function Schedule({ navigation }: Props) {
             </View>
 
             <Text style={styles.durationHint}>
-              Events can be as short as 1 minute. Set the end time at least
-              one minute after the start time.
+              Start time follows your phone's local clock. End time is optional.
             </Text>
 
             <View style={styles.twoColumns}>
@@ -1095,25 +1112,32 @@ export default function Schedule({ navigation }: Props) {
                 </View>
               </Pressable>
 
-              <Pressable
-                style={styles.pickerButton}
-                onPress={() => openTimePicker('end')}
-              >
-                <Clock
-                  size={17}
-                  color={colors.textSecondary}
-                />
+              <View style={styles.endTimeWrap}>
+                <Pressable
+                  style={[styles.pickerButton, styles.endTimePicker]}
+                  onPress={() => openTimePicker('end')}
+                >
+                  <Clock
+                    size={17}
+                    color={colors.textSecondary}
+                  />
 
-                <View>
-                  <Text style={styles.pickerCaption}>
-                    Ends
-                  </Text>
-
-                  <Text style={styles.pickerValue}>
-                    {timeLabel(endTime)}
-                  </Text>
-                </View>
-              </Pressable>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.pickerCaption}>Ends · Optional</Text>
+                    <Text style={styles.pickerValue}>
+                      {endTime ? timeLabel(endTime) : 'Not set'}
+                    </Text>
+                  </View>
+                </Pressable>
+                {!!endTime && (
+                  <Pressable
+                    style={styles.clearEndButton}
+                    onPress={() => setEndTime(null)}
+                  >
+                    <X size={14} color={colors.textSecondary} />
+                  </Pressable>
+                )}
+              </View>
             </View>
 
             {showPicker && (
@@ -1553,11 +1577,19 @@ const styles = StyleSheet.create({
     color: '#fff',
   },
 
+  eventDotsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+    height: 5,
+    marginTop: 1,
+  },
+
   eventDot: {
     width: 4,
     height: 4,
     borderRadius: 2,
-    marginTop: 1,
   },
 
   weekStrip: {
@@ -1955,6 +1987,25 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     borderRadius: 11,
     padding: 11,
+  },
+
+  endTimeWrap: {
+    flex: 1,
+    position: 'relative',
+  },
+
+  endTimePicker: {
+    flex: 1,
+    paddingRight: 34,
+  },
+
+  clearEndButton: {
+    position: 'absolute',
+    right: 8,
+    top: 0,
+    bottom: 0,
+    justifyContent: 'center',
+    padding: 5,
   },
 
   pickerCaption: {

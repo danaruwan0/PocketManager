@@ -1,3 +1,4 @@
+
 import { db, initializeDatabase } from '../database';
 
 export type RepeatType =
@@ -56,25 +57,75 @@ export interface ScheduleInput {
   reminderEnabled: boolean;
 }
 
+// Validate date format
+function validateDate(date: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(date);
+}
+
+// Validate time format (24-hour HH:mm)
+function validateTime(time: string): boolean {
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+}
+
+// Validate schedule input
+function validateScheduleInput(input: ScheduleInput): void {
+  if (!input.title.trim()) {
+    throw new Error('Event title is required.');
+  }
+
+  if (!validateDate(input.eventDate)) {
+    throw new Error('Invalid event date.');
+  }
+
+  if (!validateTime(input.startTime)) {
+    throw new Error('Invalid start time. Use HH:mm format.');
+  }
+
+  if (input.endDate && !validateDate(input.endDate)) {
+    throw new Error('Invalid end date.');
+  }
+
+  if (input.endTime && !validateTime(input.endTime)) {
+    throw new Error('Invalid end time. Use HH:mm format.');
+  }
+
+  if (input.endDate && input.endDate < input.eventDate) {
+    throw new Error('End date cannot be before event date.');
+  }
+
+  if (
+    input.endDate === input.eventDate &&
+    input.endTime &&
+    input.endTime <= input.startTime
+  ) {
+    throw new Error('End time must be after start time.');
+  }
+}
+
+// Get all schedules
 export async function getAllSchedules(): Promise<Schedule[]> {
   await initializeDatabase();
 
   const result = await db.execute(
-    `SELECT * FROM schedules ORDER BY event_date ASC, start_time ASC`,
+    `SELECT *
+     FROM schedules
+     ORDER BY event_date ASC, start_time ASC`,
   );
 
   return result.rows as unknown as Schedule[];
 }
 
+// Get schedules for selected date
 export async function getSchedulesForDate(
   date: string,
 ): Promise<Schedule[]> {
   await initializeDatabase();
 
   const result = await db.execute(
-    `SELECT * FROM schedules
+    `SELECT *
+     FROM schedules
      WHERE event_date = ?
-     OR (repeat_type != 'none' AND event_date <= ?)
+        OR (repeat_type != 'none' AND event_date <= ?)
      ORDER BY start_time ASC`,
     [date, date],
   );
@@ -84,11 +135,14 @@ export async function getSchedulesForDate(
   );
 }
 
+// Check recurring event occurrence
 export function occursOnDate(
   item: Schedule,
   date: string,
 ): boolean {
-  if (date < item.event_date) return false;
+  if (date < item.event_date) {
+    return false;
+  }
 
   if (item.end_date && date > item.end_date) {
     return false;
@@ -120,7 +174,9 @@ export function occursOnDate(
       0,
     ).getDate();
 
-    return Math.min(start.getDate(), lastDay) === target.getDate();
+    return (
+      Math.min(start.getDate(), lastDay) === target.getDate()
+    );
   }
 
   if (item.repeat_type === 'yearly') {
@@ -139,14 +195,19 @@ export function occursOnDate(
   return false;
 }
 
+// Add schedule
 export async function addSchedule(
   input: ScheduleInput,
 ): Promise<number> {
   await initializeDatabase();
 
-  if (!input.title.trim()) {
-    throw new Error('Event title is required.');
-  }
+  validateScheduleInput(input);
+
+  console.log('========== ADD SCHEDULE ==========');
+  console.log('TITLE:', input.title);
+  console.log('EVENT DATE:', input.eventDate);
+  console.log('START TIME RECEIVED:', input.startTime);
+  console.log('END TIME RECEIVED:', input.endTime ?? 'Not set');
 
   const result = await db.execute(
     `INSERT INTO schedules
@@ -177,14 +238,28 @@ export async function addSchedule(
     ],
   );
 
-  return result.insertId ?? 0;
+  const insertedId = result.insertId ?? 0;
+
+  console.log('SCHEDULE INSERTED ID:', insertedId);
+  console.log('START TIME SAVED:', input.startTime);
+  console.log('==================================');
+
+  return insertedId;
 }
 
+// Update schedule
 export async function updateSchedule(
   id: number,
   input: ScheduleInput,
 ): Promise<void> {
   await initializeDatabase();
+
+  validateScheduleInput(input);
+
+  console.log('========== UPDATE SCHEDULE ==========');
+  console.log('SCHEDULE ID:', id);
+  console.log('START TIME RECEIVED:', input.startTime);
+  console.log('END TIME RECEIVED:', input.endTime ?? 'Not set');
 
   await db.execute(
     `UPDATE schedules
@@ -214,9 +289,15 @@ export async function updateSchedule(
       id,
     ],
   );
+
+  console.log('SCHEDULE UPDATED:', id);
+  console.log('=====================================');
 }
 
-export async function deleteSchedule(id: number): Promise<void> {
+// Delete schedule and its reminders
+export async function deleteSchedule(
+  id: number,
+): Promise<void> {
   await initializeDatabase();
 
   await db.execute(
@@ -228,15 +309,20 @@ export async function deleteSchedule(id: number): Promise<void> {
     'DELETE FROM schedules WHERE id = ?',
     [id],
   );
+
+  console.log('SCHEDULE DELETED:', id);
 }
 
+// Get reminder notification IDs
 export async function getScheduleReminderIds(
   scheduleId: number,
 ): Promise<string[]> {
   await initializeDatabase();
 
   const result = await db.execute(
-    'SELECT notification_id FROM schedule_reminders WHERE schedule_id = ?',
+    `SELECT notification_id
+     FROM schedule_reminders
+     WHERE schedule_id = ?`,
     [scheduleId],
   );
 
@@ -245,6 +331,7 @@ export async function getScheduleReminderIds(
     .filter(Boolean);
 }
 
+// Clear reminders for a schedule
 export async function clearScheduleReminders(
   scheduleId: number,
 ): Promise<void> {
@@ -256,6 +343,7 @@ export async function clearScheduleReminders(
   );
 }
 
+// Save scheduled notification reminder
 export async function addScheduleReminder(
   scheduleId: number,
   occurrenceDate: string,
